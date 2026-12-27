@@ -1,2 +1,9 @@
-privaein
+/privaein
 /config.json
+/packaging/arch/pkg/
+/packaging/arch/src/
+/packaging/arch/privaein/
+/packaging/arch/PKGBUILD.local
+/packaging/flatpak/builddir/
+.gopath/
+.gocache/
