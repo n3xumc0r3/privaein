@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.n3xumc0r3.Privaein</id>
+  <name>privaein</name>
+  <summary>age-encrypted Discord chat and calls through a SOCKS5 proxy</summary>
+  <developer_name>n3xumc0r3</developer_name>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      privaein is a native Go client carrying the age-privacy feature set of the
+      Serein privacy branch: age-encrypted messages with a device-bound keyring,
+      encryption contacts, per-chat auto encryption — and voice calls whose media
+      rides a SOCKS5 proxy, including end-to-end DAVE encryption through Discord's
+      reference libdave.
+    </p>
+    <ul>
+      <li>One age keypair per account; contacts and per-chat auto encryption</li>
+      <li>Incoming encrypted blocks render as plaintext when your key opens them</li>
+      <li>Voice media follows the proxy: RFC 1928 CONNECT and UDP ASSOCIATE</li>
+      <li>Opus capture and playback with mute, deafen and per-participant volumes</li>
+    </ul>
+    <p>
+      Unofficial, not endorsed by Discord. Automating a normal account violates
+      the Discord Terms of Service and carries a risk of account termination.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.n3xumc0r3.Privaein.desktop</launchable>
+  <url type="homepage">https://github.com/n3xumc0r3/privaein</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Two-pane chat with sidebar, timeline and auto-encrypt chip</caption>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>privaein</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-27">
+      <description>
+        <p>First packaged build: GUI, age chat crypto, SOCKS5 voice transport with Opus audio and DAVE E2EE.</p>
+      </description>
+    </release>
+  </releases>
+</component>

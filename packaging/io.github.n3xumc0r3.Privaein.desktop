@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=privaein
+GenericName=Voice and chat client
+Comment=age-encrypted Discord chat and calls through a SOCKS5 proxy
+Exec=privaein
+Icon=io.github.n3xumc0r3.Privaein
+Terminal=false
+Categories=Network;InstantMessaging;AudioVideo;
+Keywords=discord;voice;age;encryption;privacy;socks5;
+StartupWMClass=io.github.n3xumc0r3.Privaein

@@ -1,0 +1,62 @@
+# Maintainer: n3xumc0r3 <n3xumc0r3@users.noreply.github.com>
+#
+# Local build: cd into this directory and run `makepkg -f`, then
+# `doas pacman -U privaein-*.pkg.tar.zst`.
+pkgname=privaein
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='age-encrypted Discord chat and calls through a SOCKS5 proxy'
+arch=('x86_64')
+url='https://github.com/n3xumc0r3/privaein'
+license=('MIT')
+depends=(
+  'glibc'
+  'opus'
+  'alsa-lib'
+  'libpulse'
+  'mesa'
+  'vulkan-icd-loader'
+)
+makedepends=(
+  'go'
+  'clang'
+  'git'
+  'vulkan-headers'
+)
+source=("privaein::git+https://github.com/n3xumc0r3/privaein.git")
+sha256sums=('SKIP')
+options=('!strip')
+
+pkgver() {
+  cd "$srcdir/privaein"
+  printf '0.1.0.r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "$srcdir/privaein"
+  export CGO_ENABLED=1
+  export GOPATH="$srcdir/gopath"
+  export GOCACHE="$srcdir/gocache"
+  export GOFLAGS=-mod=readonly
+  go build -trimpath -ldflags "-s -w -X gioui.org/app.ID=io.github.n3xumc0r3.Privaein" -o privaein ./cmd/privaein
+}
+
+check() {
+  cd "$srcdir/privaein"
+  export CGO_ENABLED=1
+  export GOPATH="$srcdir/gopath"
+  export GOCACHE="$srcdir/gocache"
+  go test ./internal/...
+}
+
+package() {
+  cd "$srcdir/privaein"
+  install -Dm755 privaein "$pkgdir/usr/bin/privaein"
+  install -Dm644 packaging/io.github.n3xumc0r3.Privaein.desktop \
+    "$pkgdir/usr/share/applications/io.github.n3xumc0r3.Privaein.desktop"
+  install -Dm644 packaging/io.github.n3xumc0r3.Privaein.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.n3xumc0r3.Privaein.svg"
+  install -Dm644 packaging/io.github.n3xumc0r3.Privaein.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/io.github.n3xumc0r3.Privaein.metainfo.xml"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/privaein/LICENSE"
+}
