@@ -63,6 +63,17 @@ calls need an owner session per the project's testing policy).
 Audio backend: miniaudio (vendored) and libopus via hraban/opus — build needs a
 C compiler, `vulkan-headers` for the Wayland GUI, and `opus` runtime package.
 
+## Packaging
+
+- **Arch**: `cd packaging/arch && ./build.sh`, then
+  `doas pacman -U privaein-*.pkg.tar.zst`. Builds from git (the script
+  overrides the source to the local checkout), runs the package check tests.
+- **Flatpak (local)**: install the freedesktop 24.08 runtime, SDK and the
+  golang SDK extension, then `./packaging/flatpak/build.sh` — the manifest
+  builds libopus and the Go binary from the local checkout and installs the
+  desktop entry, icon and metainfo; run with
+  `flatpak run io.github.n3xumc0r3.Privaein`.
+
 ## Boundaries
 
 Unofficial, not endorsed by Discord; automating a normal account violates the

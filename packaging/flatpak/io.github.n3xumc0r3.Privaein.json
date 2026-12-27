@@ -43,7 +43,7 @@
       "name": "privaein",
       "buildsystem": "simple",
       "build-commands": [
-        ". /usr/lib/sdk/golang/enable.sh && export CGO_ENABLED=1 && go build -trimpath -ldflags \"-s -w -X gioui.org/app.ID=io.github.n3xumc0r3.Privaein\" -o /app/bin/privaein ./cmd/privaein"
+        ". /usr/lib/sdk/golang/enable.sh && export CGO_ENABLED=1 GOFLAGS=-mod=vendor GOPATH=\"$FLATPAK_BUILDER_BUILDDIR/.gopath\" GOCACHE=\"$FLATPAK_BUILDER_BUILDDIR/.gocache\" && go build -trimpath -ldflags \"-s -w -X gioui.org/app.ID=io.github.n3xumc0r3.Privaein\" -o /app/bin/privaein ./cmd/privaein"
       ],
       "post-install": [
         "install -Dm644 packaging/io.github.n3xumc0r3.Privaein.desktop /app/share/applications/io.github.n3xumc0r3.Privaein.desktop",
@@ -70,10 +70,7 @@
       ],
       "build-options": {
         "env": {
-          "GOFLAGS": "-mod=vendor",
-          "GOTOOLCHAIN": "local",
-          "GOPATH": "$FLATPAK_BUILDER_BUILDDIR/.gopath",
-          "GOCACHE": "$FLATPAK_BUILDER_BUILDDIR/.gocache"
+          "GOTOOLCHAIN": "local"
         }
       }
     }
