@@ -96,11 +96,11 @@ func TestSpeakingEventsDriveParticipantMap(t *testing.T) {
 		userSSRC: map[string]uint32{},
 		volumes:  map[string]float32{},
 	}
-	call.applySpeaking(VoiceEvent{Kind: "speaking", UserID: "42", SSRC: 7, Speaking: true})
+	call.handleEvent(VoiceEvent{Kind: "speaking", UserID: "42", SSRC: 7, Speaking: true})
 	if call.userSSRC["42"] != 7 || call.ssrcUser[7] != "42" {
 		t.Fatal("speaking did not register the participant")
 	}
-	call.applySpeaking(VoiceEvent{Kind: "disconnect", UserID: "42"})
+	call.handleEvent(VoiceEvent{Kind: "disconnect", UserID: "42"})
 	if _, ok := call.userSSRC["42"]; ok {
 		t.Fatal("disconnect left the participant behind")
 	}

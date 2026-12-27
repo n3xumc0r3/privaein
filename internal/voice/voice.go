@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,10 +35,13 @@ type Options struct {
 
 // VoiceEvent is one dispatch from the voice Gateway that a call cares about.
 type VoiceEvent struct {
-	Kind     string // "speaking", "disconnect", "closed"
+	Kind     string // "speaking", "disconnect", "connect", "dave-json", "dave-binary", "closed"
 	UserID   string
+	UserIDs  []uint64
 	SSRC     uint32
 	Speaking bool
+	Op       int
+	Data     []byte
 }
 
 // Transport is one negotiated media path.
@@ -82,6 +86,23 @@ func (t *Transport) SendSpeaking(on bool) error {
 		"delay":    0,
 		"ssrc":     t.SSRC,
 	})
+}
+
+// SendJSONOp writes one JSON op frame (DAVE acks: op 23, op 31).
+func (t *Transport) SendJSONOp(op int, d any) error {
+	if t.vws == nil {
+		return errors.New("voice: gateway not connected")
+	}
+	return writeOp(t.vws, op, d)
+}
+
+// SendBinary writes one DAVE MLS frame: opcode byte + payload.
+func (t *Transport) SendBinary(data []byte) error {
+	if t.vws == nil {
+		return errors.New("voice: gateway not connected")
+	}
+	_ = t.vws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return t.vws.WriteMessage(websocket.BinaryMessage, data)
 }
 
 type mediaConn interface {
@@ -314,60 +335,103 @@ func (s *Session) negotiateMedia(ctx context.Context, got *voiceNegotiation, gui
 }
 
 // pumpVoiceGateway reads voice dispatches for the life of the call: speaking
-// states, participant departures and transport rekeys.
+// states, participant changes and DAVE protocol frames.
 func (t *Transport) pumpVoiceGateway() {
 	go func() {
 		for {
-			op, data, err := readAnyOp(t.vws)
+			_ = t.vws.SetReadDeadline(time.Now().Add(60 * time.Second))
+			messageType, data, err := t.vws.ReadMessage()
 			if err != nil {
 				t.eventsClosed.Do(func() { close(t.events) })
 				return
 			}
-			switch op {
-			case 5: // speaking
-				var payload struct {
-					UserID   string `json:"user_id"`
-					SSRC     uint32 `json:"ssrc"`
-					Speaking int    `json:"speaking"`
-				}
-				if json.Unmarshal(data, &payload) == nil {
-					select {
-					case t.events <- VoiceEvent{
-						Kind:     "speaking",
-						UserID:   payload.UserID,
-						SSRC:     payload.SSRC,
-						Speaking: payload.Speaking != 0,
-					}:
-					default:
-					}
-				}
-			case 13: // client disconnect
-				var payload struct {
-					UserID string `json:"user_id"`
-				}
-				if json.Unmarshal(data, &payload) == nil {
-					select {
-					case t.events <- VoiceEvent{Kind: "disconnect", UserID: payload.UserID}:
-					default:
-					}
-				}
-			case 4: // a fresh session description rekeys the transport
-				if description, err := parseSessionDescription(data); err == nil {
-					if crypto, err := NewCrypto(description.key); err == nil {
-						t.mu.Lock()
-						t.Crypto = crypto
-						t.mu.Unlock()
-					}
-				}
-			case 6, 8, 9, 14, 15, 22, 24, 25, 26:
-				// Ack, resumed, hello and DAVE transitions: handled by later
-				// milestones; the audio path is unaffected in transport-only.
+			switch messageType {
+			case websocket.TextMessage:
+				t.pumpTextFrame(data)
+			case websocket.BinaryMessage:
+				t.pumpBinaryFrame(data)
 			}
 		}
 	}()
 }
 
-// cryptoFor returns the current cipher under the transport lock.
+func (t *Transport) emit(event VoiceEvent) {
+	select {
+	case t.events <- event:
+	default:
+	}
+}
+
+func (t *Transport) pumpTextFrame(data []byte) {
+	got := &struct {
+		Op int             `json:"op"`
+		D  json.RawMessage `json:"d"`
+	}{}
+	if json.Unmarshal(data, got) != nil {
+		return
+	}
+	switch got.Op {
+	case 5: // speaking
+		var payload struct {
+			UserID   string `json:"user_id"`
+			SSRC     uint32 `json:"ssrc"`
+			Speaking int    `json:"speaking"`
+		}
+		if json.Unmarshal(got.D, &payload) == nil {
+			t.emit(VoiceEvent{
+				Kind:     "speaking",
+				UserID:   payload.UserID,
+				SSRC:     payload.SSRC,
+				Speaking: payload.Speaking != 0,
+			})
+		}
+	case 11: // participants connected
+		var payload struct {
+			UserIDs []string `json:"user_ids"`
+		}
+		if json.Unmarshal(got.D, &payload) == nil {
+			ids := make([]uint64, 0, len(payload.UserIDs))
+			for _, raw := range payload.UserIDs {
+				if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id != 0 {
+					ids = append(ids, id)
+				}
+			}
+			t.emit(VoiceEvent{Kind: "connect", UserIDs: ids})
+		}
+	case 13: // participant disconnected
+		var payload struct {
+			UserID string `json:"user_id"`
+		}
+		if json.Unmarshal(got.D, &payload) == nil {
+			t.emit(VoiceEvent{Kind: "disconnect", UserID: payload.UserID})
+		}
+	case 4: // a fresh session description rekeys the transport
+		if description, err := parseSessionDescription(data); err == nil {
+			if crypto, err := NewCrypto(description.key); err == nil {
+				t.mu.Lock()
+				t.Crypto = crypto
+				t.mu.Unlock()
+			}
+		}
+	case 21, 22, 24: // DAVE protocol transitions
+		t.emit(VoiceEvent{Kind: "dave-json", Op: got.Op, Data: append([]byte(nil), got.D...)})
+	case 6, 8, 9, 14, 15, 20:
+		// Ack, resumed, hello and stream-related ops: no call action.
+	default:
+		if got.Op < 14 || got.Op > 20 {
+			t.emit(VoiceEvent{Kind: "dave-json", Op: got.Op, Data: append([]byte(nil), got.D...)})
+		}
+	}
+}
+
+func (t *Transport) pumpBinaryFrame(data []byte) {
+	// DAVE MLS frames: 2-byte sequence, 1-byte opcode, payload.
+	if len(data) < 3 {
+		return
+	}
+	t.emit(VoiceEvent{Kind: "dave-binary", Op: int(data[2]), Data: append([]byte(nil), data[3:]...)})
+}
+
 func (t *Transport) cryptoFor() *Crypto {
 	t.mu.Lock()
 	defer t.mu.Unlock()

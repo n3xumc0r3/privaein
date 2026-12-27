@@ -49,13 +49,16 @@ Done: age chat crypto, keyring/contacts/autoenc, SOCKS5 CONNECT + UDP
 ASSOCIATE, REST, Gateway with heartbeats and reconnects, voice discovery
 through the proxy, transport media crypto, Opus capture/playback, speaking
 states, participant tracking, GUI with login, sidebar, live timeline, composer
-and call controls.
+and call controls, and **DAVE end-to-end encryption** via a static link of
+Discord's reference libdave (vendored `third_party/dave`, MIT): key package
+exchange, proposals/commit/welcome handling, per-user key ratchets, epoch
+transitions with op 23/31 acks and recovery resets, per-frame AES-GCM media
+encryption.
 
 Next, in order: Gateway RESUME (today it re-identifies), voice gateway RESUME,
-voice **DAVE E2EE** (normal DM/guild calls require DAVE v1 since March 2026;
-Stage channels already work fully in transport-only mode — this is the one
-feature gap for regular calls, and it needs an MLS implementation ported to
-Go), RTCP feedback for video, and guild channel caching like Serein's sidebar.
+RTCP feedback for video, guild channel caching like Serein's sidebar, and live
+DAVE interop verification (the binding passes local session round trips; real
+calls need an owner session per the project's testing policy).
 
 Audio backend: miniaudio (vendored) and libopus via hraban/opus — build needs a
 C compiler, `vulkan-headers` for the Wayland GUI, and `opus` runtime package.

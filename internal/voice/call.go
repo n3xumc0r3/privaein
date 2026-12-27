@@ -3,12 +3,16 @@ package voice
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/hraban/opus"
+
+	"github.com/n3xumc0r3/privaein/internal/dave"
 )
 
 // Call is one live voice session: microphone in, mixed speakers out, RTP over
@@ -20,6 +24,7 @@ type Call struct {
 	transport *Transport
 	audio     *Audio
 	encoder   *opus.Encoder
+	dave      *dave.Manager
 
 	self      string
 	ssrc      uint32
@@ -95,6 +100,28 @@ func (s *Session) StartCall(ctx context.Context, guild, channel string) (*Call, 
 		volumes:   map[string]float32{},
 		stop:      make(chan struct{}),
 	}
+	if transport.DAVEProtocol >= 1 {
+		own, err := strconv.ParseUint(me.ID, 10, 64)
+		if err != nil {
+			_ = transport.Close()
+			_ = s.Leave(guild)
+			return nil, fmt.Errorf("voice: dave needs a numeric user id: %w", err)
+		}
+		channelID, err := strconv.ParseUint(channel, 10, 64)
+		if err != nil {
+			_ = transport.Close()
+			_ = s.Leave(guild)
+			return nil, fmt.Errorf("voice: dave needs a numeric channel id: %w", err)
+		}
+		manager, err := dave.NewManager(own, 0, channelID, call.self)
+		if err != nil {
+			_ = transport.Close()
+			_ = s.Leave(guild)
+			return nil, fmt.Errorf("voice: dave init: %w", err)
+		}
+		call.dave = manager
+		call.status("DAVE end-to-end encryption negotiated")
+	}
 	if audioErr != nil {
 		call.status("audio device unavailable; running silent: " + audioErr.Error())
 	} else {
@@ -102,6 +129,24 @@ func (s *Session) StartCall(ctx context.Context, guild, channel string) (*Call, 
 		audio.SetPlayback(true)
 	}
 	_ = transport.SendSpeaking(false)
+	if call.dave != nil {
+		// Announce ourselves to the MLS group; the external sender and
+		// proposals follow from Discord's side.
+		keyPackage, err := call.dave.KeyPackage()
+		if err != nil {
+			transport.Close()
+			call.dave.Destroy()
+			_ = s.Leave(guild)
+			return nil, fmt.Errorf("voice: dave key package: %w", err)
+		}
+		if err := transport.SendBinary(keyPackage); err != nil {
+			transport.Close()
+			call.dave.Destroy()
+			_ = s.Leave(guild)
+			return nil, fmt.Errorf("voice: dave key package send: %w", err)
+		}
+		call.status("DAVE key package sent; waiting for the group")
+	}
 
 	call.wg.Add(3)
 	go call.sendLoop()
@@ -197,8 +242,21 @@ func (c *Call) sendLoop() {
 		if err != nil {
 			continue
 		}
+		frame := encoded[:length]
+		// DAVE end-to-end encryption first; the transport layer always seals
+		// on top. Frames flow only once the E2EE epoch is secured.
+		if c.dave != nil {
+			if !c.dave.Ready() {
+				continue
+			}
+			sealed, err := c.dave.Encrypt(c.ssrc, frame)
+			if err != nil {
+				continue
+			}
+			frame = sealed
+		}
 		header := c.rtpHeader()
-		packet, err := c.transport.cryptoFor().Seal(header, encoded[:length])
+		packet, err := c.transport.cryptoFor().Seal(header, frame)
 		if err != nil {
 			c.status("voice: " + err.Error())
 			return
@@ -244,10 +302,31 @@ func (c *Call) receiveLoop() {
 			// Control datagrams and unauthenticated media are dropped like loss.
 			continue
 		}
+		ssrc := binary.BigEndian.Uint32(packet[8:headerLen])
+		if c.dave != nil {
+			if !c.dave.Ready() {
+				continue
+			}
+			c.speakersMu.Lock()
+			user := c.ssrcUser[ssrc]
+			c.speakersMu.Unlock()
+			if user == "" {
+				// Without the user id their epoch keys cannot be derived.
+				continue
+			}
+			id, err := strconv.ParseUint(user, 10, 64)
+			if err != nil {
+				continue
+			}
+			plain, err := c.dave.Decrypt(id, payload)
+			if err != nil {
+				continue
+			}
+			payload = plain
+		}
 		if c.deafened.Load() || len(payload) == 0 {
 			continue
 		}
-		ssrc := binary.BigEndian.Uint32(packet[8:headerLen])
 		c.speakersMu.Lock()
 		user := c.ssrcUser[ssrc]
 		gain := float32(1)
@@ -272,7 +351,7 @@ func (c *Call) receiveLoop() {
 	}
 }
 
-// eventLoop tracks speaking states and participant departures.
+// eventLoop tracks speaking states, participant changes and DAVE signaling.
 func (c *Call) eventLoop() {
 	defer c.wg.Done()
 	events := c.transport.Events()
@@ -285,25 +364,186 @@ func (c *Call) eventLoop() {
 				c.status("voice gateway closed; rejoin the call")
 				return
 			}
-			c.applySpeaking(event)
+			c.handleEvent(event)
 		}
 	}
 }
 
-// applySpeaking updates participant maps from one voice Gateway dispatch.
-func (c *Call) applySpeaking(event VoiceEvent) {
-	c.speakersMu.Lock()
-	defer c.speakersMu.Unlock()
+// handleEvent applies one voice Gateway dispatch to the call state.
+func (c *Call) handleEvent(event VoiceEvent) {
 	switch event.Kind {
 	case "speaking":
+		c.speakersMu.Lock()
 		if event.Speaking && event.SSRC != 0 {
 			c.ssrcUser[event.SSRC] = event.UserID
 			c.userSSRC[event.UserID] = event.SSRC
 		}
+		c.speakersMu.Unlock()
+	case "connect":
+		if c.dave == nil {
+			return
+		}
+		changed, err := c.dave.Connect(event.UserIDs)
+		if err != nil {
+			c.status("voice: " + err.Error())
+			return
+		}
+		if changed {
+			c.status("DAVE participants changed; waiting for the group")
+		}
 	case "disconnect":
-		if ssrc, ok := c.userSSRC[event.UserID]; ok {
-			delete(c.ssrcUser, ssrc)
+		if c.dave == nil {
+			c.speakersMu.Lock()
+			for ssrc, user := range c.ssrcUser {
+				if user == event.UserID {
+					delete(c.ssrcUser, ssrc)
+				}
+			}
 			delete(c.userSSRC, event.UserID)
+			c.speakersMu.Unlock()
+			return
+		}
+		user, err := strconv.ParseUint(event.UserID, 10, 64)
+		if err != nil {
+			return
+		}
+		changed, err := c.dave.DisconnectUser(user)
+		if err != nil {
+			c.status("voice: " + err.Error())
+			return
+		}
+		if changed {
+			c.status("a participant left; waiting for the new epoch")
+		}
+	case "dave-json":
+		if c.dave == nil {
+			return
+		}
+		c.handleDaveJSON(event.Op, event.Data)
+	case "dave-binary":
+		if c.dave == nil {
+			return
+		}
+		c.handleDaveBinary(event.Op, event.Data)
+	}
+}
+
+// handleDaveJSON drives the JSON DAVE ops: 21 prepare protocol, 22 execute,
+// 24 prepare epoch.
+func (c *Call) handleDaveJSON(op int, data []byte) {
+	var payload struct {
+		ProtocolVersion int `json:"protocol_version"`
+		Epoch           int `json:"epoch"`
+		TransitionID    int `json:"transition_id"`
+	}
+	if len(data) > 0 && json.Unmarshal(data, &payload) != nil {
+		return
+	}
+	transition := uint16(uint16(payload.TransitionID))
+	switch op {
+	case 21:
+		if payload.ProtocolVersion != 1 {
+			c.status("voice: Discord requested a voice encryption downgrade; call stopped")
+			return
+		}
+		id := transition
+		if err := c.dave.PrepareProtocol(id); err != nil {
+			c.status("voice: " + err.Error())
+			return
+		}
+		if id == 0 {
+			switch {
+			case c.dave.Ready():
+				if err := c.dave.Execute(0); err != nil {
+					c.status("voice: " + err.Error())
+					return
+				}
+				c.status("DAVE secured")
+			case c.dave.Alone():
+				if err := c.dave.EnterSoleMemberWaiting(); err != nil {
+					c.status("voice: " + err.Error())
+					return
+				}
+				c.status("DAVE waiting for a peer to join")
+			default:
+				c.dave.ClearProtocol()
+				c.status("DAVE waiting for the group")
+			}
+		} else {
+			_ = c.transport.SendJSONOp(23, map[string]any{"transition_id": payload.TransitionID})
+		}
+	case 22:
+		if err := c.dave.Execute(transition); err != nil {
+			c.status("voice: " + err.Error())
+			return
+		}
+		if c.dave.Ready() {
+			c.status("DAVE secured")
+		}
+	case 24:
+		if payload.ProtocolVersion != 1 {
+			c.status("voice: unsupported DAVE protocol version; call stopped")
+			return
+		}
+		if payload.Epoch == 1 {
+			if err := c.dave.Reset(); err != nil {
+				c.status("voice: " + err.Error())
+				return
+			}
+			keyPackage, err := c.dave.KeyPackage()
+			if err != nil {
+				c.status("voice: " + err.Error())
+				return
+			}
+			_ = c.transport.SendBinary(keyPackage)
+			c.status("DAVE epoch 1; key package sent")
+		}
+	}
+}
+
+// handleDaveBinary drives the binary MLS frames: 25 external sender, 27
+// proposals, 29 commit, 30 welcome.
+func (c *Call) handleDaveBinary(op int, data []byte) {
+	switch op {
+	case 25:
+		if err := c.dave.SetExternalSender(data); err != nil {
+			c.status("voice: " + err.Error())
+		}
+	case 27:
+		response, err := c.dave.Proposals(data)
+		if err != nil {
+			c.status("voice: " + err.Error())
+			return
+		}
+		if len(response) > 0 {
+			if err := c.transport.SendBinary(response); err != nil {
+				c.status("voice: " + err.Error())
+			}
+		}
+	case 29, 30:
+		transition, ignored, err := c.dave.GroupChanged(byte(op), data)
+		if err != nil {
+			c.status("voice: " + err.Error())
+			// Recover: ack the transition, rebuild the group, re-announce.
+			_ = c.transport.SendJSONOp(31, map[string]any{"transition_id": int(transition)})
+			if err := c.dave.Reset(); err == nil {
+				if keyPackage, err := c.dave.KeyPackage(); err == nil {
+					_ = c.transport.SendBinary(keyPackage)
+				}
+			}
+			c.status("DAVE group rebuilt; waiting for the epoch")
+			return
+		}
+		if ignored {
+			return
+		}
+		if transition != 0 {
+			_ = c.transport.SendJSONOp(23, map[string]any{"transition_id": int(transition)})
+		}
+		if c.dave.Ready() {
+			c.status("DAVE secured")
+		} else {
+			c.status("DAVE epoch staged; waiting for execute")
 		}
 	}
 }
