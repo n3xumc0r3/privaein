@@ -25,7 +25,6 @@ makedepends=(
 )
 source=("privaein::git+https://github.com/n3xumc0r3/privaein.git")
 sha256sums=('SKIP')
-options=('!strip')
 
 pkgver() {
   cd "$srcdir/privaein"

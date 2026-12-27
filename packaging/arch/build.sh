@@ -11,6 +11,9 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$here/../.." && pwd)
+# A previous makepkg leaves go module files read-only; make them removable.
+chmod -R u+rwX "$here/src" "$here/pkg" "$here/privaein" 2>/dev/null || true
+rm -rf "$here/src" "$here/pkg" "$here/privaein"
 sed "s|source=(\"privaein::git+https://github.com/n3xumc0r3/privaein.git\")|source=(\"privaein::git+file://$repo_root\")|" \
   "$here/PKGBUILD" > "$here/PKGBUILD.local"
 cd "$here"
