@@ -46,6 +46,8 @@ type Transport struct {
 	DAVEProtocol int
 	// ViaProxy records whether datagrams ride the SOCKS5 UDP relay.
 	ViaProxy bool
+
+	drainOnce sync.Once
 }
 
 type mediaConn interface {
@@ -62,6 +64,20 @@ func (t *Transport) Read() ([]byte, error) { return t.media.Read() }
 
 // Close tears the media path down; leaving the channel is the caller's job.
 func (t *Transport) Close() error { return t.media.Close() }
+
+// StartDrain begins one background read loop that keeps the UDP path alive and
+// discards inbound media; the GUI calls it once per transport.
+func (t *Transport) StartDrain() {
+	t.drainOnce.Do(func() {
+		go func() {
+			for {
+				if _, err := t.media.Read(); err != nil {
+					return
+				}
+			}
+		}()
+	})
+}
 
 // Session owns voice state for one client.
 type Session struct {

@@ -270,6 +270,21 @@ func (c *Client) GuildChannels(ctx context.Context, guildID string) ([]Channel, 
 	return channels, nil
 }
 
+// Guild is one server the account is in.
+type Guild struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Guilds lists the account's servers.
+func (c *Client) Guilds(ctx context.Context) ([]Guild, error) {
+	var guilds []Guild
+	if err := c.Do(ctx, http.MethodGet, "/users/@me/guilds", nil, &guilds); err != nil {
+		return nil, err
+	}
+	return guilds, nil
+}
+
 // Messages reads the newest `limit` messages of a channel.
 func (c *Client) Messages(ctx context.Context, channelID string, limit int) ([]Message, error) {
 	var messages []Message
