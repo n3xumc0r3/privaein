@@ -1,0 +1,15 @@
+# Dockerfile for testing only.
+#
+# There is no point to publishing an actual docker image, since this is a
+# library.
+
+FROM debian:latest
+
+RUN DEBIAN_FRONTEND=noninteractive \
+    apt-get update && \
+    apt-get install -y build-essential golang libopus-dev libopusfile-dev
+
+WORKDIR /app
+COPY ./. ./
+RUN go test -race ./...
+RUN go test -tags nolibopusfile -race ./...

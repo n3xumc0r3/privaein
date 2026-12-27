@@ -36,7 +36,7 @@ build() {
   export CGO_ENABLED=1
   export GOPATH="$srcdir/gopath"
   export GOCACHE="$srcdir/gocache"
-  export GOFLAGS=-mod=readonly
+  export GOFLAGS=-mod=vendor
   go build -trimpath -ldflags "-s -w -X gioui.org/app.ID=io.github.n3xumc0r3.Privaein" -o privaein ./cmd/privaein
 }
 
