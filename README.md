@@ -37,20 +37,28 @@ The login form (or `proxy socks5://HOST:PORT`) routes REST, both Gateways
   datagrams are wrapped for the proxy's relay, and the association's control
   stream is held open for the call. A failed association falls back to direct.
 
-Clicking a 🔊 channel joins it and reports what address Discord discovered —
-behind a proxy it is the proxy's relay endpoint.
+Clicking a 🔊 channel (or `call GUILD_ID CHANNEL_ID`) starts a **full call**:
+20 ms Opus frames from the microphone are sealed with
+`aead_xchacha20_poly1305_rtpsize` and sent over the proxied path; inbound RTP
+is authenticated, decoded, volume-mixed per participant and played back. Mute,
+deafen, leave and per-call status live in the chat header / CLI keys.
 
 ## Milestones
 
 Done: age chat crypto, keyring/contacts/autoenc, SOCKS5 CONNECT + UDP
 ASSOCIATE, REST, Gateway with heartbeats and reconnects, voice discovery
-through the proxy, `aead_xchacha20_poly1305_rtpsize` media crypto, GUI with
-login, sidebar, live timeline, composer and voice checks.
+through the proxy, transport media crypto, Opus capture/playback, speaking
+states, participant tracking, GUI with login, sidebar, live timeline, composer
+and call controls.
 
-Next, in order: Gateway RESUME (today it re-identifies), voice **DAVE E2EE**
-(normal DM/guild calls require DAVE v1; Stage channels already work in
-transport-only mode), Opus audio capture/playback (needs an audio backend), and
-guild channel caching like Serein's sidebar.
+Next, in order: Gateway RESUME (today it re-identifies), voice gateway RESUME,
+voice **DAVE E2EE** (normal DM/guild calls require DAVE v1 since March 2026;
+Stage channels already work fully in transport-only mode — this is the one
+feature gap for regular calls, and it needs an MLS implementation ported to
+Go), RTCP feedback for video, and guild channel caching like Serein's sidebar.
+
+Audio backend: miniaudio (vendored) and libopus via hraban/opus — build needs a
+C compiler, `vulkan-headers` for the Wayland GUI, and `opus` runtime package.
 
 ## Boundaries
 

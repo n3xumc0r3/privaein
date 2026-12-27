@@ -83,6 +83,7 @@ type appState struct {
 
 	voiceStatus string
 	transport   *voice.Transport
+	call        *voice.Call
 	stop        context.CancelFunc
 }
 
@@ -107,6 +108,9 @@ type widgets struct {
 	contactKey  widget.Editor
 	addContact  widget.Clickable
 	closeDialog widget.Clickable
+	muteBtn     widget.Clickable
+	deafenBtn   widget.Clickable
+	leaveBtn    widget.Clickable
 
 	showContacts bool
 }
@@ -215,6 +219,74 @@ func (w *Window) setError(err error) {
 	w.state.errorText = err.Error()
 	w.state.mu.Unlock()
 	w.invalidate()
+}
+
+// callStatus describes a freshly started call.
+func callStatus(call *voice.Call) string {
+	t := call.Transport()
+	return fmt.Sprintf("call up on %s · media via proxy=%v · discovered %s:%d · dave %d",
+		t.Endpoint, t.ViaProxy, t.ObservedIP, t.ObservedPort, t.DAVEProtocol)
+}
+
+// leaveCall stops the current call and clears the voice row.
+func (w *Window) leaveCall() {
+	state := &w.state
+	state.mu.Lock()
+	call := state.call
+	state.call = nil
+	state.transport = nil
+	state.voiceStatus = "left the call"
+	state.mu.Unlock()
+	w.invalidate()
+	if call != nil {
+		call.Stop()
+	}
+}
+
+// toggleMute flips the microphone gate of the active call.
+func (w *Window) toggleMute() {
+	state := &w.state
+	state.mu.Lock()
+	call := state.call
+	state.mu.Unlock()
+	if call == nil {
+		return
+	}
+	call.SetMute(!call.Muted())
+	state.mu.Lock()
+	state.voiceStatus = muteLabel(call.Muted())
+	state.mu.Unlock()
+	w.invalidate()
+}
+
+// toggleDeafen flips both directions of the active call.
+func (w *Window) toggleDeafen() {
+	state := &w.state
+	state.mu.Lock()
+	call := state.call
+	state.mu.Unlock()
+	if call == nil {
+		return
+	}
+	call.SetDeafen(!call.Deafened())
+	state.mu.Lock()
+	state.voiceStatus = deafenLabel(call.Deafened())
+	state.mu.Unlock()
+	w.invalidate()
+}
+
+func muteLabel(muted bool) string {
+	if muted {
+		return "🎙 microphone muted"
+	}
+	return "🎙 microphone live"
+}
+
+func deafenLabel(deafened bool) string {
+	if deafened {
+		return "🎧 deafened"
+	}
+	return "🎧 audio live"
 }
 
 // resolveProxy stores proxy dial fields for the session.
@@ -376,22 +448,35 @@ func (w *Window) selectChannel(row channelRow) {
 	state := &w.state
 	if row.voice {
 		state.mu.Lock()
+		if state.call != nil {
+			state.voiceStatus = "already in a call; leave it first"
+			state.mu.Unlock()
+			w.invalidate()
+			return
+		}
 		state.voiceStatus = "joining " + row.label + "…"
+		voiceS := state.voiceS
 		state.mu.Unlock()
 		w.invalidate()
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
-			transport, err := state.voiceS.Join(ctx, row.voiceGuild, row.channel.ID)
+			call, err := voiceS.StartCall(ctx, row.voiceGuild, row.channel.ID)
 			state.mu.Lock()
 			defer state.mu.Unlock()
 			if err != nil {
 				state.voiceStatus = "voice: " + err.Error()
-			} else {
-				state.transport = transport
-				state.voiceGuild = row.voiceGuild
-				state.voiceStatus = fmt.Sprintf("media up via proxy=%v, discovered %s:%d (dave %d)",
-					transport.ViaProxy, transport.ObservedIP, transport.ObservedPort, transport.DAVEProtocol)
+				w.invalidate()
+				return
+			}
+			state.call = call
+			state.voiceGuild = row.voiceGuild
+			state.voiceStatus = callStatus(call)
+			call.OnStatus = func(line string) {
+				state.mu.Lock()
+				state.voiceStatus = line
+				state.mu.Unlock()
+				w.invalidate()
 			}
 			w.invalidate()
 		}()

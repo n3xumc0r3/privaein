@@ -320,25 +320,80 @@ func (w *Window) drawChat(gtx layout.Context, th *material.Theme) layout.Dimensi
 		rigid(func(gtx layout.Context) layout.Dimensions { return divider(gtx) }),
 		// Voice or error status line
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			w.state.mu.Lock()
 			text := voiceStatus
 			if text == "" {
 				text = errorText
 			}
-			if text == "" {
+			inCall := w.state.call != nil
+			w.state.mu.Unlock()
+			if text == "" && !inCall {
 				return layout.Dimensions{}
 			}
 			c := colMuted
 			switch {
 			case errorText != "" && voiceStatus == "":
 				c = colWarn
-			case strings.Contains(voiceStatus, "media up"):
+			case strings.Contains(voiceStatus, "media up") || strings.Contains(voiceStatus, "call up"):
 				c = colGood
 			}
 			return inset(gtx, 16, 6, func(gtx layout.Context) layout.Dimensions {
-				line := material.Body2(th, text)
-				line.Color = c
-				line.TextSize = unit.Sp(13)
-				return line.Layout(gtx)
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: 8}.Layout(gtx,
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						line := material.Body2(th, text)
+						line.Color = c
+						line.TextSize = unit.Sp(13)
+						return line.Layout(gtx)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if !inCall {
+							return layout.Dimensions{}
+						}
+						return layout.Flex{Axis: layout.Horizontal, Spacing: 6}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								if wid.muteBtn.Clicked(gtx) {
+									w.toggleMute()
+								}
+								w.state.mu.Lock()
+								muted := w.state.call != nil && w.state.call.Muted()
+								w.state.mu.Unlock()
+								button := material.Button(th, &wid.muteBtn, muteButtonLabel(muted))
+								button.Background = colRaised
+								if muted {
+									button.Color = colWarn
+								} else {
+									button.Color = colText
+								}
+								return button.Layout(gtx)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								if wid.deafenBtn.Clicked(gtx) {
+									w.toggleDeafen()
+								}
+								w.state.mu.Lock()
+								deafened := w.state.call != nil && w.state.call.Deafened()
+								w.state.mu.Unlock()
+								button := material.Button(th, &wid.deafenBtn, deafenButtonLabel(deafened))
+								button.Background = colRaised
+								if deafened {
+									button.Color = colWarn
+								} else {
+									button.Color = colText
+								}
+								return button.Layout(gtx)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								if wid.leaveBtn.Clicked(gtx) {
+									w.leaveCall()
+								}
+								button := material.Button(th, &wid.leaveBtn, "leave")
+								button.Background = colWarn
+								button.Color = color.NRGBA{A: 0xff}
+								return button.Layout(gtx)
+							}),
+						)
+					}),
+				)
 			})
 		}),
 		// Timeline
@@ -635,6 +690,20 @@ func autoencLabel(on bool) string {
 		return "🔒 auto-encrypt on"
 	}
 	return "🔒 auto-encrypt off"
+}
+
+func muteButtonLabel(muted bool) string {
+	if muted {
+		return "unmute 🎙"
+	}
+	return "mute 🎙"
+}
+
+func deafenButtonLabel(deafened bool) string {
+	if deafened {
+		return "undeafen 🎧"
+	}
+	return "deafen 🎧"
 }
 
 func shortTime(stamp string) string {

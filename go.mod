@@ -5,7 +5,9 @@ go 1.24.0
 require (
 	filippo.io/age v1.2.1
 	gioui.org v0.10.3
+	github.com/gen2brain/malgo v0.11.28
 	github.com/gorilla/websocket v1.5.3
+	github.com/hraban/opus v0.0.0-20260708213942-bde8e4304501
 	golang.org/x/crypto v0.46.0
 )
 

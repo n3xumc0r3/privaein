@@ -32,6 +32,14 @@ type Options struct {
 	AllowPrivate bool
 }
 
+// VoiceEvent is one dispatch from the voice Gateway that a call cares about.
+type VoiceEvent struct {
+	Kind     string // "speaking", "disconnect", "closed"
+	UserID   string
+	SSRC     uint32
+	Speaking bool
+}
+
 // Transport is one negotiated media path.
 type Transport struct {
 	media  mediaConn
@@ -48,6 +56,32 @@ type Transport struct {
 	ViaProxy bool
 
 	drainOnce sync.Once
+
+	vws          *websocket.Conn
+	stopHeart    chan struct{}
+	events       chan VoiceEvent
+	eventsClosed sync.Once
+	mu           sync.Mutex
+	closed       bool
+}
+
+// Events streams voice Gateway dispatches (speaking, disconnects, closure).
+func (t *Transport) Events() <-chan VoiceEvent { return t.events }
+
+// SendSpeaking announces the microphone state over the voice Gateway.
+func (t *Transport) SendSpeaking(on bool) error {
+	if t.vws == nil {
+		return errors.New("voice: gateway not connected")
+	}
+	flag := 0
+	if on {
+		flag = 1
+	}
+	return writeOp(t.vws, 5, map[string]any{
+		"speaking": flag,
+		"delay":    0,
+		"ssrc":     t.SSRC,
+	})
 }
 
 type mediaConn interface {
@@ -62,8 +96,25 @@ func (t *Transport) Write(packet []byte) (int, error) { return t.media.Write(pac
 // Read returns the next media datagram from the path.
 func (t *Transport) Read() ([]byte, error) { return t.media.Read() }
 
-// Close tears the media path down; leaving the channel is the caller's job.
-func (t *Transport) Close() error { return t.media.Close() }
+// Close tears down the media path and the voice Gateway socket.
+func (t *Transport) Close() error {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil
+	}
+	t.closed = true
+	t.mu.Unlock()
+	close(t.stopHeart)
+	if t.vws != nil {
+		_ = t.vws.Close()
+	}
+	t.eventsClosed.Do(func() { close(t.events) })
+	return t.media.Close()
+}
+
+// Transport exposes the negotiated path for status reporting.
+func (c *Call) Transport() *Transport { return c.transport }
 
 // StartDrain begins one background read loop that keeps the UDP path alive and
 // discards inbound media; the GUI calls it once per transport.
@@ -176,7 +227,8 @@ func (s *Session) awaitNegotiation(ctx context.Context, events <-chan discord.Ev
 }
 
 // negotiateMedia drives the voice Gateway to a session description: hello,
-// identify, Ready, UDP discovery, protocol selection, session description.
+// identify, Ready, UDP discovery, protocol selection, session description. The
+// socket stays open afterwards and feeds Transport.Events.
 func (s *Session) negotiateMedia(ctx context.Context, got *voiceNegotiation, guildID string) (*Transport, error) {
 	endpoint := normalizeEndpoint(got.server.Endpoint)
 	if endpoint == "" {
@@ -186,7 +238,6 @@ func (s *Session) negotiateMedia(ctx context.Context, got *voiceNegotiation, gui
 	if err != nil {
 		return nil, err
 	}
-	defer vws.Close()
 
 	if err := writeOp(vws, 0, map[string]string{
 		"server_id":  guildID,
@@ -194,19 +245,22 @@ func (s *Session) negotiateMedia(ctx context.Context, got *voiceNegotiation, gui
 		"session_id": got.state.SessionID,
 		"token":      got.server.Token,
 	}); err != nil {
+		_ = vws.Close()
 		return nil, fmt.Errorf("voice: identify: %w", err)
 	}
 
 	ready, err := s.awaitReady(ctx, vws)
 	if err != nil {
+		_ = vws.Close()
 		return nil, err
 	}
 	stopHeartbeat := make(chan struct{})
-	defer close(stopHeartbeat)
 	go pumpHeartbeats(vws, stopHeartbeat, ready.heartbeatInterval)
 
 	media, viaProxy, observedIP, observedPort, err := s.openMedia(ctx, ready.ip, ready.port, ready.ssrc)
 	if err != nil {
+		close(stopHeartbeat)
+		_ = vws.Close()
 		return nil, err
 	}
 
@@ -222,21 +276,27 @@ func (s *Session) negotiateMedia(ctx context.Context, got *voiceNegotiation, gui
 		}},
 	}
 	if err := writeOp(vws, 1, selectProtocol); err != nil {
+		close(stopHeartbeat)
 		_ = media.Close()
+		_ = vws.Close()
 		return nil, fmt.Errorf("voice: select protocol: %w", err)
 	}
 
 	description, err := awaitSessionDescription(ctx, vws)
 	if err != nil {
+		close(stopHeartbeat)
 		_ = media.Close()
+		_ = vws.Close()
 		return nil, err
 	}
 	crypto, err := NewCrypto(description.key)
 	if err != nil {
+		close(stopHeartbeat)
 		_ = media.Close()
+		_ = vws.Close()
 		return nil, err
 	}
-	return &Transport{
+	transport := &Transport{
 		media:        media,
 		Crypto:       crypto,
 		SSRC:         ready.ssrc,
@@ -245,7 +305,73 @@ func (s *Session) negotiateMedia(ctx context.Context, got *voiceNegotiation, gui
 		Endpoint:     got.server.Endpoint,
 		DAVEProtocol: description.dave,
 		ViaProxy:     viaProxy,
-	}, nil
+		vws:          vws,
+		stopHeart:    stopHeartbeat,
+		events:       make(chan VoiceEvent, 32),
+	}
+	transport.pumpVoiceGateway()
+	return transport, nil
+}
+
+// pumpVoiceGateway reads voice dispatches for the life of the call: speaking
+// states, participant departures and transport rekeys.
+func (t *Transport) pumpVoiceGateway() {
+	go func() {
+		for {
+			op, data, err := readAnyOp(t.vws)
+			if err != nil {
+				t.eventsClosed.Do(func() { close(t.events) })
+				return
+			}
+			switch op {
+			case 5: // speaking
+				var payload struct {
+					UserID   string `json:"user_id"`
+					SSRC     uint32 `json:"ssrc"`
+					Speaking int    `json:"speaking"`
+				}
+				if json.Unmarshal(data, &payload) == nil {
+					select {
+					case t.events <- VoiceEvent{
+						Kind:     "speaking",
+						UserID:   payload.UserID,
+						SSRC:     payload.SSRC,
+						Speaking: payload.Speaking != 0,
+					}:
+					default:
+					}
+				}
+			case 13: // client disconnect
+				var payload struct {
+					UserID string `json:"user_id"`
+				}
+				if json.Unmarshal(data, &payload) == nil {
+					select {
+					case t.events <- VoiceEvent{Kind: "disconnect", UserID: payload.UserID}:
+					default:
+					}
+				}
+			case 4: // a fresh session description rekeys the transport
+				if description, err := parseSessionDescription(data); err == nil {
+					if crypto, err := NewCrypto(description.key); err == nil {
+						t.mu.Lock()
+						t.Crypto = crypto
+						t.mu.Unlock()
+					}
+				}
+			case 6, 8, 9, 14, 15, 22, 24, 25, 26:
+				// Ack, resumed, hello and DAVE transitions: handled by later
+				// milestones; the audio path is unaffected in transport-only.
+			}
+		}
+	}()
+}
+
+// cryptoFor returns the current cipher under the transport lock.
+func (t *Transport) cryptoFor() *Crypto {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.Crypto
 }
 
 // awaitReady reads hello then the Ready payload.
