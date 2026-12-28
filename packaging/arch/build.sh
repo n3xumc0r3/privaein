@@ -18,3 +18,6 @@ sed "s|source=(\"privaein::git+https://github.com/n3xumc0r3/privaein.git\")|sour
   "$here/PKGBUILD" > "$here/PKGBUILD.local"
 cd "$here"
 makepkg -f -p PKGBUILD.local "$@"
+# Keep only the freshest package files, so a later pacman -U glob cannot
+# resurrect an older build.
+ls -t *.pkg.tar.zst 2>/dev/null | tail -n +2 | while read -r old; do rm -f "$old"; done
