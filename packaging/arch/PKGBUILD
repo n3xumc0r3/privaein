@@ -8,7 +8,7 @@ pkgrel=1
 pkgdesc='age-encrypted Discord chat and calls through a SOCKS5 proxy'
 arch=('x86_64')
 url='https://github.com/n3xumc0r3/privaein'
-license=('MIT')
+license=('0BSD')
 depends=(
   'glibc'
   'opus'

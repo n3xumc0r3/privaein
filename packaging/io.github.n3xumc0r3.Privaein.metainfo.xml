@@ -4,8 +4,8 @@
   <name>privaein</name>
   <summary>age-encrypted Discord chat and calls through a SOCKS5 proxy</summary>
   <developer_name>n3xumc0r3</developer_name>
-  <metadata_license>MIT</metadata_license>
-  <project_license>MIT</project_license>
+  <metadata_license>0BSD</metadata_license>
+  <project_license>0BSD</project_license>
   <description>
     <p>
       privaein is a native Go client carrying the age-privacy feature set of the

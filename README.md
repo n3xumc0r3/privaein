@@ -63,6 +63,12 @@ calls need an owner session per the project's testing policy).
 Audio backend: miniaudio (vendored) and libopus via hraban/opus — build needs a
 C compiler, `vulkan-headers` for the Wayland GUI, and `opus` runtime package.
 
+## Licenses
+
+privaein sources are licensed under **0BSD** (see `LICENSE`). The vendored
+`third_party/dave` archives keep their own licenses: libdave (MIT), mlspp and
+OpenSSL 3 (Apache-2.0).
+
 ## Packaging
 
 - **Arch**: `cd packaging/arch && ./build.sh`, then
