@@ -15,6 +15,11 @@ needs `vulkan-headers` at compile time only. No GTK, no WebKit, no Electron.
 
 ## The privacy feature set
 
+- **Interactive sign-in** — three paths in the GUI: a **QR code** your phone
+  scans (Discord's remote-auth v2 handshake; no password typed anywhere), the
+  classic email + password form with the 2FA step (TOTP/SMS/backup), or a pasted
+  token. The CLI mirrors it with `privaein login`. A captcha demand on the
+  password path is surfaced and the QR path is suggested instead.
 - **Device identity** — one age keypair per account, generated on first run,
   stored with `0600` in `~/.config/privaein/keyring.json`.
 - **Contacts** — named `age1…` keys managed in the GUI (or CLI); sending to an
@@ -24,8 +29,9 @@ needs `vulkan-headers` at compile time only. No GTK, no WebKit, no Electron.
   what you sent.
 - **Transparent decryption** — incoming armored blocks your key opens render as
   plaintext with a 🔒 marker; blocks from someone else stay untouched.
-- **Reported device** — platform/locale/timezone are local keyring fields, so
-  accounts on one machine are not linked through identical values.
+- **SOCKS5 proxy in the GUI** — set on the login screen or in the Settings
+  dialog (sidebar), applied to REST, both Gateways and voice media after a
+  reconnect.
 
 ## Blocked countries: voice through SOCKS5
 

@@ -13,7 +13,6 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
-	"github.com/n3xumc0r3/privaein/internal/discord"
 	"github.com/n3xumc0r3/privaein/internal/privacy"
 )
 
@@ -59,100 +58,6 @@ func fillRect(gtx layout.Context, c color.NRGBA, size image.Point) layout.Dimens
 	defer clip.UniformRRect(image.Rectangle{Max: size}, 0).Push(gtx.Ops).Pop()
 	paint.Fill(gtx.Ops, c)
 	return layout.Dimensions{Size: size}
-}
-
-// drawLogin shows token and proxy fields when no token is stored yet.
-func (w *Window) drawLogin(gtx layout.Context, th *material.Theme) {
-	wid := &w.wid
-	if wid.loginToken.Text() == "" && w.state.config.Token != "" {
-		wid.loginToken.SetText(w.state.config.Token)
-	}
-	if wid.loginProxy.Text() == "" && w.state.config.SOCKS5 != "" {
-		wid.loginProxy.SetText(w.state.config.SOCKS5)
-	}
-	gtx.Constraints.Min = gtx.Constraints.Max
-	layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Stack{Alignment: layout.Center}.Layout(gtx,
-			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-				return fillRect(gtx, colRaised, gtx.Constraints.Max)
-			}),
-			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-				width := gtx.Dp(420)
-				gtx.Constraints = layout.Exact(image.Pt(width, gtx.Constraints.Max.Y))
-				return inset(gtx, 24, 20, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						rigid(material.H4(th, "privaein").Layout),
-						rigid(spacer(6)),
-						rigid(muted(th, "Sign in with your existing account token. The token and the age key stay in ~/.config/privaein.").Layout),
-						rigid(spacer(12)),
-						rigid(material.Editor(th, &wid.loginToken, "Account token").Layout),
-						rigid(spacer(10)),
-						rigid(material.Editor(th, &wid.loginProxy, "SOCKS5 proxy socks5://host:port (optional)").Layout),
-						rigid(spacer(14)),
-						rigid(func(gtx layout.Context) layout.Dimensions {
-							if wid.loginButton.Clicked(gtx) {
-								w.login()
-							}
-							button := material.Button(th, &wid.loginButton, "Connect")
-							button.Background = colAccent
-							return button.Layout(gtx)
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							w.state.mu.Lock()
-							errorText := w.state.errorText
-							w.state.mu.Unlock()
-							if errorText == "" {
-								return layout.Dimensions{}
-							}
-							return inset(gtx, 0, 10, func(gtx layout.Context) layout.Dimensions {
-								warn := material.Body2(th, errorText)
-								warn.Color = colWarn
-								return warn.Layout(gtx)
-							})
-						}),
-					)
-				})
-			}),
-		)
-	})
-}
-
-// login applies the login form and starts the session.
-func (w *Window) login() {
-	state := &w.state
-	token := trim(w.wid.loginToken.Text())
-	if token == "" {
-		state.mu.Lock()
-		state.errorText = "a token is required"
-		state.mu.Unlock()
-		w.invalidate()
-		return
-	}
-	proxyURL := trim(w.wid.loginProxy.Text())
-	addr, user, pass, err := resolveProxy(proxyURL)
-	if err != nil {
-		w.setError(err)
-		return
-	}
-	state.config.Token = token
-	state.config.SOCKS5 = proxyURL
-	if err := saveConfig(state.config); err != nil {
-		w.setError(err)
-		return
-	}
-	state.mu.Lock()
-	state.socks, state.sockUser, state.sockPass = addr, user, pass
-	state.client = discord.NewClient(discord.Options{
-		Token:      token,
-		SOCKS5Addr: addr,
-		SOCKSUser:  user,
-		SOCKSPass:  pass,
-	})
-	state.screen = screenMain
-	state.status = "connecting…"
-	state.errorText = ""
-	state.mu.Unlock()
-	w.startSession()
 }
 
 // drawMain paints sidebar + chat column + composer.
@@ -253,9 +158,12 @@ func (w *Window) drawSidebar(gtx layout.Context, th *material.Theme) layout.Dime
 					rigid(func(gtx layout.Context) layout.Dimensions {
 						if wid.contacts.Clicked(gtx) {
 							wid.showContacts = !wid.showContacts
+							if wid.showContacts && wid.proxyEditor.Text() == "" {
+								wid.proxyEditor.SetText(w.state.config.SOCKS5)
+							}
 							w.invalidate()
 						}
-						button := material.Button(th, &wid.contacts, "Encryption contacts")
+						button := material.Button(th, &wid.contacts, "Settings & contacts")
 						button.Background = colRaised
 						button.Color = colText
 						return button.Layout(gtx)
@@ -462,7 +370,7 @@ func (w *Window) drawChat(gtx layout.Context, th *material.Theme) layout.Dimensi
 	)
 }
 
-// drawContacts overlays the contacts editor.
+// drawContacts overlays the contacts editor and proxy settings.
 func (w *Window) drawContacts(gtx layout.Context, th *material.Theme) {
 	wid := &w.wid
 	w.state.mu.Lock()
@@ -482,17 +390,17 @@ func (w *Window) drawContacts(gtx layout.Context, th *material.Theme) {
 				return inset(gtx, 20, 16, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						rigid(func(gtx layout.Context) layout.Dimensions {
-							header := material.H5(th, "Encryption contacts")
+							header := material.H5(th, "Settings")
 							header.Color = colText
 							return header.Layout(gtx)
 						}),
 						rigid(spacer(4)),
 						rigid(muted(th, "This device's age key (share it with contacts):").Layout),
 						rigid(func(gtx layout.Context) layout.Dimensions {
-							keyLabel := material.Body2(th, pubkey)
-							keyLabel.Color = colGood
-							keyLabel.TextSize = unit.Sp(13)
-							return keyLabel.Layout(gtx)
+							key := material.Body2(th, pubkey)
+							key.Color = colGood
+							key.TextSize = unit.Sp(13)
+							return key.Layout(gtx)
 						}),
 						rigid(spacer(12)),
 						rigid(func(gtx layout.Context) layout.Dimensions {
@@ -549,6 +457,44 @@ func (w *Window) drawContacts(gtx layout.Context, th *material.Theme) {
 								)
 							})
 						}),
+						rigid(spacer(12)),
+						rigid(func(gtx layout.Context) layout.Dimensions {
+							divider := color.NRGBA{R: 0x33, G: 0x38, B: 0x45, A: 0xff}
+							return divider2(gtx, divider)
+						}),
+						rigid(spacer(12)),
+						rigid(func(gtx layout.Context) layout.Dimensions {
+							header := material.H6(th, "SOCKS5 proxy")
+							header.Color = colText
+							return header.Layout(gtx)
+						}),
+						rigid(spacer(4)),
+						rigid(muted(th, "Routes chat, calls and voice media through the proxy. Applied after reconnect.").Layout),
+						rigid(spacer(8)),
+						rigid(func(gtx layout.Context) layout.Dimensions {
+							editor := material.Editor(th, &wid.proxyEditor, "socks5://host:port")
+							editor.TextSize = unit.Sp(14)
+							return editor.Layout(gtx)
+						}),
+						rigid(spacer(8)),
+						rigid(func(gtx layout.Context) layout.Dimensions {
+							if wid.proxySave.Clicked(gtx) {
+								go func() {
+									if err := w.applyProxy(trim(wid.proxyEditor.Text())); err != nil {
+										w.setError(err)
+										return
+									}
+									w.state.mu.Lock()
+									token := w.state.config.Token
+									w.state.mu.Unlock()
+									w.reconnectWithToken(token)
+								}()
+							}
+							button := material.Button(th, &wid.proxySave, "Save and reconnect")
+							button.Background = colAccent
+							return button.Layout(gtx)
+						}),
+						rigid(spacer(12)),
 						rigid(func(gtx layout.Context) layout.Dimensions {
 							if wid.closeDialog.Clicked(gtx) {
 								wid.showContacts = false
@@ -565,6 +511,12 @@ func (w *Window) drawContacts(gtx layout.Context, th *material.Theme) {
 	})
 }
 
+func divider2(gtx layout.Context, c color.NRGBA) layout.Dimensions {
+	size := image.Pt(gtx.Constraints.Max.X, max(gtx.Dp(1), 1))
+	fillRect(gtx, c, size)
+	return layout.Dimensions{Size: size}
+}
+
 // handleEvents processes editor submits and the Escape shortcut.
 func (w *Window) handleEvents(gtx layout.Context) {
 	for {
@@ -574,15 +526,6 @@ func (w *Window) handleEvents(gtx layout.Context) {
 		}
 		if _, isSubmit := event.(widget.SubmitEvent); isSubmit {
 			w.send()
-		}
-	}
-	for {
-		event, ok := w.wid.loginToken.Update(gtx)
-		if !ok {
-			break
-		}
-		if _, isSubmit := event.(widget.SubmitEvent); isSubmit {
-			w.login()
 		}
 	}
 	for {

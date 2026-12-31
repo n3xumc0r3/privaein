@@ -16,6 +16,8 @@ import (
 
 	"gioui.org/app"
 
+	"golang.org/x/term"
+
 	"github.com/n3xumc0r3/privaein/internal/discord"
 	"github.com/n3xumc0r3/privaein/internal/gui"
 	"github.com/n3xumc0r3/privaein/internal/privacy"
@@ -116,6 +118,7 @@ func usage() {
 
   (no command)             open the graphical client (default)
   gui                      open the graphical client
+  login                    interactive sign-in: email/password (+ 2FA code)
   token set TOKEN          store the account token (0600 config)
   token clear              forget the stored token
   proxy socks5://[u:p@]HOST:PORT   route every connection through SOCKS5
@@ -176,6 +179,8 @@ func run(ctx context.Context, args []string) error {
 	case "help", "-h", "--help":
 		usage()
 		return nil
+	case "login":
+		return loginInteractive(ctx)
 	case "token":
 		return tokenCommand(rest)
 	case "proxy":
@@ -219,6 +224,68 @@ func run(ctx context.Context, args []string) error {
 		usage()
 		return fmt.Errorf("unknown command %q", command)
 	}
+}
+
+// loginInteractive signs in with email/password (and a 2FA code when asked),
+// saving the token like the GUI path does.
+func loginInteractive(ctx context.Context) error {
+	config, err := store.Load()
+	if err != nil {
+		return err
+	}
+	addr, user, pass, err := store.ResolveProxy(config.SOCKS5)
+	if err != nil {
+		return err
+	}
+	client := discord.NewClient(discord.Options{
+		SOCKS5Addr: addr,
+		SOCKSUser:  user,
+		SOCKSPass:  pass,
+	})
+	reader := bufio.NewReader(os.Stdin)
+	fmt.Print("email or phone: ")
+	login, _ := reader.ReadString('\n')
+	login = strings.TrimSpace(login)
+	fmt.Print("password: ")
+	passwordBytes, _ := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Println()
+	if login == "" || len(passwordBytes) == 0 {
+		return errors.New("email and password are required")
+	}
+	result, err := client.EmailPassword(ctx, login, string(passwordBytes))
+	if err != nil {
+		return err
+	}
+	token := result.Token
+	if result.Captcha {
+		return errors.New("Discord asked for a captcha on the password path; use the QR sign-in in the GUI")
+	}
+	if result.Mfa != nil {
+		if result.Mfa.Sms && !result.Mfa.Totp {
+			if err := client.SendSms(ctx, result.Mfa); err != nil {
+				return err
+			}
+			fmt.Println("a code was sent by SMS")
+			fmt.Print("code: ")
+		} else {
+			fmt.Print("2FA code: ")
+		}
+		code, _ := reader.ReadString('\n')
+		token, err = client.MfaTotp(ctx, result.Mfa, strings.TrimSpace(code))
+		if err != nil {
+			return err
+		}
+	}
+	clean, err := discord.NormalizeToken(token)
+	if err != nil {
+		return err
+	}
+	config.Token = clean
+	if err := store.Save(config); err != nil {
+		return err
+	}
+	fmt.Println("signed in; the token is stored in the local config")
+	return nil
 }
 
 func tokenCommand(rest []string) error {

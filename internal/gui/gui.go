@@ -89,15 +89,6 @@ type appState struct {
 
 // widgets hold the per-window Gio state.
 type widgets struct {
-	loginToken  widget.Editor
-	loginProxy  widget.Editor
-	loginButton widget.Clickable
-
-	refresh  widget.Clickable
-	contacts widget.Clickable
-	send     widget.Clickable
-	toggleAE widget.Clickable
-
 	rowsList    widget.List
 	chatList    widget.List
 	contactList widget.List
@@ -111,6 +102,13 @@ type widgets struct {
 	muteBtn     widget.Clickable
 	deafenBtn   widget.Clickable
 	leaveBtn    widget.Clickable
+	settingsBtn widget.Clickable
+	proxyEditor widget.Editor
+	proxySave   widget.Clickable
+	refresh     widget.Clickable
+	contacts    widget.Clickable
+	send        widget.Clickable
+	toggleAE    widget.Clickable
 
 	showContacts bool
 }
@@ -120,6 +118,9 @@ type Window struct {
 	window *app.Window
 	state  appState
 	wid    widgets
+	login  loginState
+	appCtx context.Context
+	cancel context.CancelFunc
 }
 
 // New builds the window from a loaded config and keyring.
@@ -129,6 +130,7 @@ func New(config *store.Config, ring *privacy.Keyring) *Window {
 		token = os.Getenv("PRIVAEIN_TOKEN")
 	}
 	client := discord.NewClient(discord.Options{Token: token})
+	ctx, cancel := context.WithCancel(context.Background())
 	w := &Window{
 		window: new(app.Window),
 		state: appState{
@@ -138,17 +140,26 @@ func New(config *store.Config, ring *privacy.Keyring) *Window {
 			client: client,
 			status: "starting…",
 			pubkey: "…",
+			stop:   cancel,
 		},
+		appCtx: ctx,
+		cancel: cancel,
 	}
+	addr, user, pass, _ := store.ResolveProxy(config.SOCKS5)
+	w.state.socks, w.state.sockUser, w.state.sockPass = addr, user, pass
+	w.state.voiceS = voice.NewSession(voice.Options{
+		Client:     w.state.client,
+		Gateway:    nil,
+		SOCKS5Addr: addr,
+		SOCKSUser:  user,
+		SOCKSPass:  pass,
+	})
 	w.wid.rowsList.Axis = layout.Vertical
 	w.wid.chatList.Axis = layout.Vertical
 	w.wid.chatList.List.ScrollToEnd = true
 	w.wid.contactList.Axis = layout.Vertical
 	w.wid.editor.SingleLine = true
 	w.wid.editor.Submit = true
-	w.wid.loginToken.SingleLine = true
-	w.wid.loginToken.Submit = true
-	w.wid.loginProxy.SingleLine = true
 	if ring != nil {
 		key, err := ring.EnsureIdentity()
 		if err == nil {
@@ -159,6 +170,7 @@ func New(config *store.Config, ring *privacy.Keyring) *Window {
 	if token == "" {
 		w.state.screen = screenLogin
 		w.state.status = ""
+		w.wid.proxyEditor.SetText(config.SOCKS5)
 	}
 	return w
 }
@@ -218,6 +230,63 @@ func (w *Window) setError(err error) {
 	w.state.mu.Lock()
 	w.state.errorText = err.Error()
 	w.state.mu.Unlock()
+	w.invalidate()
+}
+
+// resolveProxy splits a proxy URL into dial fields.
+func resolveProxy(raw string) (addr, user, pass string, err error) {
+	return store.ResolveProxy(raw)
+}
+
+// saveConfig persists the config file.
+func saveConfig(config *store.Config) error { return store.Save(config) }
+
+// applyProxy stores a new proxy and prepares the dial fields.
+func (w *Window) applyProxy(proxyURL string) error {
+	addr, user, pass, err := resolveProxy(proxyURL)
+	if err != nil {
+		return err
+	}
+	st := &w.state
+	st.mu.Lock()
+	st.socks, st.sockUser, st.sockPass = addr, user, pass
+	st.config.SOCKS5 = proxyURL
+	saveErr := store.Save(st.config)
+	st.mu.Unlock()
+	return saveErr
+}
+
+// appContext returns the window-lifetime context for background work.
+func (w *Window) appContext() context.Context { return w.appCtx }
+
+// reconnectWithToken rebuilds the REST client and gateway for the token.
+func (w *Window) reconnectWithToken(token string) {
+	st := &w.state
+	st.mu.Lock()
+	if st.stop != nil {
+		st.stop()
+	}
+	old := st.gw
+	st.client = discord.NewClient(discord.Options{
+		Token:      token,
+		SOCKS5Addr: st.socks,
+		SOCKSUser:  st.sockUser,
+		SOCKSPass:  st.sockPass,
+	})
+	st.voiceS = voice.NewSession(voice.Options{
+		Client:     st.client,
+		SOCKS5Addr: st.socks,
+		SOCKSUser:  st.sockUser,
+		SOCKSPass:  st.sockPass,
+	})
+	st.gw = nil
+	st.screen = screenMain
+	st.status = "connecting…"
+	st.mu.Unlock()
+	if old != nil {
+		<-old.Done
+	}
+	w.startSession()
 	w.invalidate()
 }
 
@@ -288,14 +357,6 @@ func deafenLabel(deafened bool) string {
 	}
 	return "🎧 audio live"
 }
-
-// resolveProxy stores proxy dial fields for the session.
-func resolveProxy(raw string) (addr, user, pass string, err error) {
-	return store.ResolveProxy(raw)
-}
-
-// saveConfig persists the config file.
-func saveConfig(config *store.Config) error { return store.Save(config) }
 
 // backend wires the session when a stored token exists.
 func (w *Window) backend() {
